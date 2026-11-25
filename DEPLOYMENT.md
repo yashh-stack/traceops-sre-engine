@@ -1,104 +1,77 @@
-# Deployment
+# TraceOps SRE Engine - Google Cloud Deployment Guide
 
-TraceRAG is designed as a split deployment:
+Native Google Cloud deployment guide for **TraceOps SRE Engine** (Google Cloud AI Builder Cup 2026).
 
-- `frontend/`: deploy to Vercel as a Next.js app.
-- Backend root: deploy as a Dockerized FastAPI service on Render, Railway, or Cloud Run.
-- Database: managed Postgres with pgvector.
-- Cache: Redis for production rate limiting.
-- Storage: S3-compatible object storage for uploaded/parsed documents.
+---
 
-## Local
+## Architecture Overview
 
-```powershell
-docker compose up -d
-alembic upgrade head
-uvicorn app.main:app --reload
-```
+TraceOps SRE Engine runs natively on Google Cloud serverless and managed infrastructure:
 
-## Production Compose
+- **Compute:** Google Cloud Run (Containerized FastAPI service with `uvloop` concurrency)
+- **AI / Multimodal Reasoning:** Vertex AI & Gemini 1.5 Pro (`google-generativeai`)
+- **Telemetry Ingestion:** Cloud Logging Sink $\rightarrow$ Google Cloud Pub/Sub (`traceops-incident-events`) $\rightarrow$ Cloud Run push trigger
+- **Incident State Ledger:** Google Cloud Firestore (collection `traceops_incidents`)
+- **Distributed Tracing:** OpenTelemetry Google Cloud Trace W3C propagation (`X-Cloud-Trace-Context`)
+- **Vector Knowledge Base:** Cloud SQL for PostgreSQL 16 with `pgvector`
 
-```powershell
-docker compose -f docker-compose.prod.yml run --rm api alembic upgrade head
-docker compose -f docker-compose.prod.yml up -d
-```
+---
 
-Production compose runs:
+## 1. Declarative Infrastructure Provisioning (Terraform)
 
-- `api`: FastAPI request serving.
-- `worker`: durable DB-polling ingestion worker using `python -m app.workers.ingestion_worker`.
-
-## Frontend on Vercel
-
-1. Import the repository in Vercel.
-2. Set the project root to `frontend`.
-3. Use the default Next.js build command.
-4. Add:
-   - `NEXT_PUBLIC_API_BASE_URL=https://<backend-host>/api/v1`
-   - any additional frontend-only settings from `frontend/.env.example`
-5. Redeploy after the backend production URL is stable.
-
-## Backend on Render or Railway
-
-Use the root `Dockerfile`.
-
-Required start behavior:
+Provision the Cloud Run service, Pub/Sub incident topic, and Cloud Logging sink using Terraform:
 
 ```bash
-alembic upgrade head
-uvicorn app.main:app --host 0.0.0.0 --port $PORT
+cd terraform
+terraform init
+terraform plan -var="project_id=builder-cup-511710" -var="region=us-central1"
+terraform apply -auto-approve -var="project_id=builder-cup-511710" -var="region=us-central1"
 ```
 
-Run the ingestion worker as a separate background worker service:
+---
+
+## 2. Automated Container Build & Deployment (Cloud Build)
+
+Deploy the multi-stage production Docker container directly to Google Cloud Run:
 
 ```bash
-python -m app.workers.ingestion_worker
+gcloud builds submit --config cloudbuild.yaml .
 ```
 
-If the host does not support a separate worker process, use a platform that does. Running the API without the worker means uploaded documents may stay queued.
+`cloudbuild.yaml` automatically:
+1. Builds the container image `gcr.io/builder-cup-511710/traceops-sre-engine:$BUILD_ID`.
+2. Pushes the image to Google Container Registry.
+3. Deploys to Google Cloud Run in `us-central1` with:
+   - Memory: `2Gi`
+   - CPU: `2`
+   - Min instances: `0` (scale-to-zero efficiency)
+   - Max instances: `3`
+   - Workers: `2` (`uvloop` event loop)
 
-## Required Production Settings
+---
 
-- `APP_ENV=production`
-- `OPENAI_API_KEY`
-- `ADMIN_API_KEYS`
-- `USER_API_KEYS`
-- `STORAGE_BACKEND=s3`
-- `S3_BUCKET`
-- `CORS_ALLOWED_ORIGINS`
-- `RATE_LIMIT_BACKEND=redis`
-- `REDIS_URL`
+## 3. Environment Variables Reference
 
-Recommended managed services:
+| Variable | Description | Default / Example |
+| :--- | :--- | :--- |
+| `GCP_PROJECT` | Target Google Cloud Project ID | `builder-cup-511710` |
+| `REGION` | Google Cloud Region | `us-central1` |
+| `PORT` | Cloud Run Ingress HTTP Port | `8080` |
+| `MODEL_NAME` | Vertex AI Gemini Model | `gemini-1.5-pro` |
+| `GEMINI_API_KEY` | Gemini API Key (or Application Default Credentials) | Platform Secret |
+| `DATABASE_URL` | Cloud SQL PostgreSQL 16 (pgvector) connection string | `postgresql+psycopg://...` |
+| `FIRESTORE_COLLECTION` | Firestore ledger collection name | `traceops_incidents` |
+| `PUBSUB_TOPIC` | Pub/Sub topic for Cloud Logging event ingestion | `traceops-incident-events` |
 
-- Postgres/pgvector: Neon, Supabase, or Cloud SQL.
-- Redis: Upstash or Railway Redis.
-- Object storage: AWS S3, Cloudflare R2, or Backblaze B2 with S3 compatibility.
+---
 
-## Health Check
+## 4. Verification & Health Probes
 
-```text
-GET /api/v1/health
-```
-
-Readiness:
-
-```text
-GET /api/v1/health/ready
-```
-
-Readiness checks DB connectivity, pgvector, Alembic head revision, storage write/read/delete, and config validity.
-
-## Backup / Restore
-
-- Back up Postgres with `pg_dump`.
-- Back up object storage artifacts under `raw/` and `parsed/`.
-- Export metadata with `python -m app.scripts.export_metadata --out-dir exports`.
-
-## Rollback
-
-1. Stop API and worker.
-2. Restore the previous image tag.
-3. Restore database backup if migrations are not backward-compatible.
-4. Restore object storage snapshot if artifact writes must be rolled back.
-5. Start worker only after API readiness passes.
+- **Liveness & Readiness Probe:**
+  ```bash
+  curl -f https://traceops-sre-engine-5l2wymqnga-uc.a.run.app/healthz
+  ```
+- **Automated Verification Suite:**
+  ```bash
+  python -m unittest tests.test_sre_engine_audit
+  ```

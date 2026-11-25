@@ -61,7 +61,8 @@ def query_vector_runbooks(incident_signature: str, top_k: int = 2) -> List[Dict[
     for item in RUNBOOK_VECTOR_STORE:
         item_tokens = set(item["signature"].lower().split())
         overlap = len(signature_tokens.intersection(item_tokens))
-        scored.append((overlap, item))
+        if overlap > 0:
+            scored.append((overlap, item))
     scored.sort(key=lambda x: x[0], reverse=True)
     return [item for _, item in scored[:top_k]]
 

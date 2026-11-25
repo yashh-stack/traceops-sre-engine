@@ -5,6 +5,7 @@ Tier-1 Jev Non-Autoregressive Telemetry Guard, and Tier-2 Gemini 1.5 Pro SRE Int
 """
 from __future__ import annotations
 import os
+import json
 import time
 import uuid
 import logging
@@ -130,7 +131,7 @@ async def ingest_telemetry(payload: Union[SpanPayload, Dict[str, Any]], request:
     2. If healthy, suppresses immediately with 200 OK (minimizing cloud egress/compute cost).
     3. If anomalous (5xx, unhandled exception, or latency > p99), promotes to Gemini 1.5 Pro SRE analyzer.
     """
-    span_dict = payload.dict() if hasattr(payload, "dict") else dict(payload)
+    span_dict = payload.model_dump() if hasattr(payload, "dict") else dict(payload)
     if not span_dict.get("trace_id"):
         span_dict["trace_id"] = getattr(request.state, "trace_id", uuid.uuid4().hex)
 
@@ -212,7 +213,7 @@ async def analyze_incident(incident: IncidentAnalysisRequest):
     Executes multimodal root cause analysis, retrieves matching runbooks from vector storage,
     persists audit record to Firestore, and returns structured remediation.
     """
-    payload = incident.dict()
+    payload = incident.model_dump()
     analysis = gemini_analyzer.analyze_incident(payload)
     
     # Enforce 0.92 confidence floor
@@ -244,4 +245,3 @@ async def get_incident_audit_trail(limit: int = 10):
         "firestore_collection": "traceops_incidents",
         "incidents": records
     }
-
