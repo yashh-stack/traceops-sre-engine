@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request, Response, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.engine.jev_triage import JevTelemetryGuard
 from src.services.gemini_analyzer import GeminiSREAnalyzer
@@ -36,13 +37,37 @@ gemini_analyzer = GeminiSREAnalyzer(
     model_name=os.getenv("MODEL_NAME", "gemini-1.5-pro")
 )
 
+class APISettings(BaseSettings):
+    allowed_origins: Union[str, List[str]] = ["http://localhost:3000", "http://127.0.0.1:3000"]
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore"
+    )
+
+    @property
+    def cors_origins(self) -> List[str]:
+        if isinstance(self.allowed_origins, list):
+            return self.allowed_origins
+        return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
+
+
+api_settings = APISettings()
+cors_origins = api_settings.cors_origins
+is_prod_origins = bool(
+    cors_origins
+    and "*" not in cors_origins
+    and not any("localhost" in o or "127.0.0.1" in o for o in cors_origins)
+)
+
 # CORS Configuration
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=cors_origins,
+    allow_credentials=is_prod_origins,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
 )
 
 # Google Cloud Trace ASGI Middleware
