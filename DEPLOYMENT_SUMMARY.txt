@@ -91,7 +91,7 @@ NEXT STEPS FOR PRODUCTION DEPLOYMENT
 QUICK REFERENCE
 ================================================================================
 
-Repository: https://github.com/Yashsh101/trace-rag-system
+Repository: https://github.com/yashh-stack/trace-rag-system
 Frontend: https://frontend-theta-weld-99.vercel.app
 Backend: (deploy to Railway)
 
